@@ -169,6 +169,13 @@ def _write_markdown_report(
     lines.append("# Lodestone Retrieval Evaluation Results\n")
     lines.append(f"_Generated: {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}_\n")
 
+    reference = eval_results[reference_name]
+    lines.append(
+        f"{reference['n_queries']} questions cover {reference['n_source_docs']} source documents. "
+        "Bootstrap intervals and paired permutations group questions by source paragraph. "
+        "Delta is the reference score minus the listed pipeline score.\n"
+    )
+
     # Metrics table
     header_metrics = ["ndcg@5", "recall@5", "mrr", "map"]
     header_row = "| Pipeline | " + " | ".join(header_metrics) + " | p50 lat | p95 lat |"
@@ -404,6 +411,8 @@ def main() -> int:
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "n_docs": len(corpus),
         "n_questions": len(qa),
+        "n_source_docs": reference_ev["n_source_docs"],
+        "resampling_unit": "source paragraph",
         "k": args.k,
         "pipelines_requested": requested,
         "pipelines_completed": completed_names,

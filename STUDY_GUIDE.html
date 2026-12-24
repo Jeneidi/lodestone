@@ -44,7 +44,7 @@
 <body>
 
 <h1>Lodestone — Complete Code Study Guide</h1>
-<p class="subtitle">Every file. Every line. What it does. Why we needed it.</p>
+<p class="subtitle">How Lodestone retrieves paragraphs, measures rankings and builds answers.</p>
 
 <div class="toc">
   <h3>Contents</h3>
@@ -68,7 +68,7 @@
 <h2>1. How the Whole Project Fits Together</h2>
 <!-- ======================================================= -->
 
-<p>Before reading any code, understand the <strong>flow of data</strong> from a user's question to the final answer. Everything in this codebase exists to serve this pipeline:</p>
+<p>Before reading any code, understand the <strong>flow of data</strong> from a user's question to the final answer. The evaluation stops at the ranked chunks. The application can also turn those chunks into an answer.</p>
 
 <div class="flow-diagram">
 User types: "Who was Nikola Tesla?"
@@ -87,7 +87,7 @@ User types: "Who was Nikola Tesla?"
   CrossEncoderReranker.rerank()         ← re-reads each (question, chunk) pair deeply
         │
         ▼
-  ExtractiveAnswerer.answer()           ← picks top chunk's text as the answer
+  ExtractiveAnswerer.answer()           ← selects sentences by word overlap
         │
         ▼
   Answer returned to dashboard/API/CLI
@@ -95,7 +95,7 @@ User types: "Who was Nikola Tesla?"
 
 <div class="concept-box">
   <strong>The key mental model: data shapes</strong>
-  A <code class="code-snippet">Document</code> is a whole Wikipedia article. A <code class="code-snippet">Chunk</code> is a piece of it (~200 words). A <code class="code-snippet">ScoredChunk</code> is a Chunk that a retriever ranked with a score. An <code class="code-snippet">Answer</code> is the final output. These four objects flow through every file.
+  In this SQuAD sample, a <code class="code-snippet">Document</code> is one paragraph. An article contains many paragraphs. A <code class="code-snippet">Chunk</code> holds some or all of a paragraph. A <code class="code-snippet">ScoredChunk</code> adds a retrieval score. The application can use these chunks to produce an <code class="code-snippet">Answer</code>.
 </div>
 
 <table>
@@ -108,9 +108,41 @@ User types: "Who was Nikola Tesla?"
   <tr><td>retrieval/dense.py</td><td>Meaning search: finds chunks semantically similar to query</td></tr>
   <tr><td>retrieval/fusion.py</td><td>Merges BM25 + Dense result lists into one ranked list</td></tr>
   <tr><td>retrieval/expansion.py</td><td>Expands queries with related words before searching</td></tr>
-  <tr><td>retrieval/rerank.py</td><td>Re-scores the top candidates with a smarter model</td></tr>
-  <tr><td>engine.py</td><td>The single entry point that wires everything together</td></tr>
+  <tr><td>retrieval/rerank.py</td><td>Scores each candidate together with the question</td></tr>
+  <tr><td>engine.py</td><td>Connects retrieval to the answerer</td></tr>
+  <tr><td>evals/metrics.py</td><td>Scores the rank of the labeled paragraph</td></tr>
+  <tr><td>evals/stats.py</td><td>Resamples groups of questions to estimate uncertainty</td></tr>
 </table>
+
+<h3>How to read the retrieval results</h3>
+<p>Each of the six pipelines searched the same 1,000 distinct paragraphs. We asked one SQuAD validation question per paragraph. The 48 articles contributed 20 or 21 questions each. Each question has one labeled source.</p>
+
+<div class="line-entry math">
+  <span class="label">Example with the source at rank 3</span>
+  <span class="what">First, keep only the first result from each paragraph. If the source now ranks third, Recall@5 gives it 1 point. nDCG@5 gives it <code class="code-snippet">1 / log2(3 + 1) = 0.5</code>. A source outside the top five earns zero on both measures. Average these scores over the questions.</span>
+</div>
+
+<table>
+  <tr><th>Pipeline</th><th>Recall@5</th><th>nDCG@5</th><th>Median latency</th></tr>
+  <tr><td><code>hybrid_rrf_fixed_rerank</code></td><td>99.0% [98.3%, 99.6%]</td><td>0.965 [0.956, 0.974]</td><td>123.05 ms</td></tr>
+  <tr><td><code>hybrid_rrf_fixed</code></td><td>97.1% [95.8%, 98.2%]</td><td>0.901 [0.882, 0.919]</td><td>8.94 ms</td></tr>
+  <tr><td><code>hybrid_rrf_sentwin</code></td><td>96.4% [95.1%, 97.5%]</td><td>0.894 [0.876, 0.911]</td><td>9.04 ms</td></tr>
+  <tr><td><code>bm25_fixed</code></td><td>94.8% [92.7%, 96.5%]</td><td>0.885 [0.861, 0.906]</td><td>0.10 ms</td></tr>
+  <tr><td><code>dense_fixed</code></td><td>92.7% [90.9%, 94.3%]</td><td>0.840 [0.817, 0.863]</td><td>8.63 ms</td></tr>
+  <tr><td><code>bm25_rm3_fixed</code></td><td>89.8% [87.5%, 92.0%]</td><td>0.740 [0.714, 0.766]</td><td>0.58 ms</td></tr>
+</table>
+
+<p>Brackets show 95% confidence intervals. Questions from the same article can share names and vocabulary. To keep those questions together, we resample 48 whole articles with replacement 2,000 times. We use the 2.5th and 97.5th percentiles of the resulting averages. The tables use the <a href="evals/reports/results.json">saved ranks</a>. The raw summary bounds in that file group by paragraph.</p>
+
+<div class="concept-box">
+  <strong>What does the difference mean?</strong>
+  Fixed-chunk hybrid search found 971 sources in the first five results. BM25 found 948 and dense search found 927. Subtract the scores for the same question before resampling. Hybrid gained 2.3 percentage points over BM25 (95% interval 0.8 to 4.0) and 4.4 over dense (2.8 to 6.1). Both intervals stay above zero.
+</div>
+
+<p>Reranked hybrid scored highest in the six-pipeline run. It found 990 sources. That tells us how often a labeled paragraph appeared near the top. The test never generated or graded an answer.</p>
+
+<h3>Does the way we split paragraphs matter?</h3>
+<p>The separate <a href="evals/reports/ablation.csv">12-configuration study</a> compared fixed chunks of up to 200 words with windows of up to three sentences. Reranking improved both metrics for all six combinations of chunker and retriever. With reranking, hybrid scored 0.9675 on nDCG@5 with sentence windows and 0.9653 with fixed chunks. The paired difference was +0.0022, with a 95% interval from -0.0034 to +0.0082. It includes zero, so this sample cannot tell us which chunker ranks better.</p>
 
 <hr class="section-divider">
 
@@ -171,8 +203,8 @@ from pydantic import BaseModel, Field</div>
 
 <div class="line-entry">
   <span class="label">Chunk — a piece of a Document</span>
-  <span class="what">A Document gets split into many Chunks. <code class="code-snippet">doc_id</code> links back to the parent Document. <code class="code-snippet">index</code> is its position within that document (0 = first chunk, 1 = second, etc.). <code class="code-snippet">chunk_id</code> is globally unique (built as <code class="code-snippet">"{doc_id}::fixed::{index}"</code>).</span>
-  <span class="why">Why: you need chunks because LLMs and retrievers work best on short passages (~200 words), not 2000-word Wikipedia articles. The chunk_id lets you deduplicate results and trace where each result came from.</span>
+  <span class="what">A Document can produce one or more Chunks. <code class="code-snippet">doc_id</code> links back to the parent Document. <code class="code-snippet">index</code> is its position within that document (0 = first chunk, 1 = second, etc.). <code class="code-snippet">chunk_id</code> is globally unique (built as <code class="code-snippet">"{doc_id}::fixed::{index}"</code>).</span>
+  <span class="why">Fixed chunks overlap by 40 words. Sentence windows advance two sentences at a time. The evaluation uses the parent paragraph ID so multiple hits on one paragraph count only once.</span>
 </div>
 
 <div class="code-block">class ScoredChunk(BaseModel):
@@ -203,11 +235,12 @@ from pydantic import BaseModel, Field</div>
     supporting_chunks: list[ScoredChunk] = Field(default_factory=list)
     generator: str = ""
     faithfulness: float | None = None
+    faithfulness_error: str | None = None
     latency_ms: float = 0.0</div>
 
 <div class="line-entry">
   <span class="label">Answer — the final output returned to users</span>
-  <span class="what"><code class="code-snippet">text</code> is the answer string. <code class="code-snippet">supporting_chunks</code> are the passages used as evidence. <code class="code-snippet">generator</code> is either "extractive" or "claude". <code class="code-snippet">faithfulness: float | None</code> means it can be a float OR None — the <code class="code-snippet">|</code> is Python's union type syntax. It's None when faithfulness scoring is off.</span>
+  <span class="what"><code class="code-snippet">text</code> is the answer string. <code class="code-snippet">supporting_chunks</code> are the passages used as evidence. <code class="code-snippet">generator</code> is either "extractive" or "claude". <code class="code-snippet">faithfulness: float | None</code> means it can be a float OR None — the <code class="code-snippet">|</code> is Python's union type syntax. The score is None when scoring is off or fails. Only a failure sets <code class="code-snippet">faithfulness_error</code>.</span>
   <span class="why">Why: bundling all this into one object means every layer (API, CLI, dashboard) gets everything it needs from one return value instead of multiple function calls.</span>
 </div>
 
@@ -219,7 +252,7 @@ from pydantic import BaseModel, Field</div>
 <div class="line-entry">
   <span class="label">RetrievalRunResult — eval harness output per question</span>
   <span class="what">Records what the retriever returned for one question (<code class="code-snippet">qid</code> links to a QAExample). Used by <code class="code-snippet">evals/aggregate.py</code> to compute metrics.</span>
-  <span class="why">Why: the eval harness runs hundreds of questions, so it needs a structured format to store all results before computing aggregate statistics. Separating retrieval results from metric computation means you can re-run metrics without re-running retrieval.</span>
+  <span class="why">Storing one result per question lets us compare pipelines on exactly the same 1,000 questions. We can compute new intervals from the ranks without calling either model.</span>
 </div>
 
 <hr class="section-divider">
@@ -382,7 +415,7 @@ STOPWORDS: frozenset[str] = frozenset({"a", "an", "the", "and", "or", ...})</div
 <div class="line-entry math">
   <span class="label">_porter_lite_stem() — suffix stripping</span>
   <span class="what">Strips common English suffixes so "running" and "run" match as the same word. <code class="code-snippet">token[:-4]</code> means "all characters except the last 4" (removes "-ness"). The doubled-consonant check (<code class="code-snippet">stem[-1] == stem[-2]</code>) handles "running" → "runn" → "run". The underscore prefix means this is a private function not meant to be called from outside this module.</span>
-  <span class="why">Why not use NLTK: NLTK requires a download of data files and is heavy. This mini-stemmer handles 90% of cases with zero dependencies. It's documented as imperfect — that's intentional and honest.</span>
+  <span class="why">This optional stemmer uses a small set of rules. BM25 uses unstemmed words in this evaluation.</span>
 </div>
 
 <hr class="section-divider">
@@ -476,6 +509,7 @@ from lodestone.schemas import Chunk, ScoredChunk</div>
         raise ValueError("BM25Retriever.index() received an empty chunk list.")
 
     self._chunks = list(chunks)
+    self._doc_lengths.clear()
     n = len(chunks)
 
     forward: list[Counter[str]] = []
@@ -574,7 +608,7 @@ from lodestone.schemas import Chunk, ScoredChunk</div>
 
 <div class="concept-box">
   <strong>The key idea:</strong><br>
-  "Who invented alternating current?" and "Tesla developed AC electricity" have no words in common — BM25 scores them 0. But their embedding vectors are close in 384-dimensional space, so dense retrieval scores them high. That's why combining both is better than either alone.
+  A search for "alternating current" can miss a passage that uses only the abbreviation "AC". Dense search can match the two expressions even when their tokens differ.
 </div>
 
 <div class="file-header">src/lodestone/retrieval/dense.py</div>
@@ -670,7 +704,7 @@ from lodestone.schemas import Chunk, ScoredChunk</div>
 <div class="line-entry math">
   <span class="label">Matrix multiply for cosine similarity</span>
   <span class="what"><code class="code-snippet">self._vectors @ q_vec.T</code> — <code class="code-snippet">@</code> is the matrix multiply operator. <code class="code-snippet">self._vectors</code> is shape (n, 384), <code class="code-snippet">q_vec.T</code> is shape (384, 1), result is shape (n, 1). <code class="code-snippet">.squeeze(axis=1)</code> removes the trailing dimension → shape (n,). Each element is the cosine similarity between that chunk and the query.</span>
-  <span class="why">Why one matrix multiply instead of a loop: numpy executes this in optimized C/BLAS code. Scoring 1000 chunks takes microseconds. A Python for-loop over 1000 chunks doing individual dot products would take ~1000× longer.</span>
+  <span class="why">NumPy compares all the stored vectors in one operation. The reported dense latency also includes encoding the question.</span>
   <br>
   <span class="what"><code class="code-snippet">np.argpartition(scores, -actual_k)[-actual_k:]</code> — returns the indices of the top-k scores WITHOUT fully sorting. O(n) instead of O(n log n). Then we sort just those k indices.</span>
 </div>
@@ -681,7 +715,7 @@ from lodestone.schemas import Chunk, ScoredChunk</div>
 <h2 class="page-break">8. retrieval/fusion.py — Combining BM25 + Dense</h2>
 <!-- ======================================================= -->
 
-<p>BM25 and Dense each return their own ranked list. Fusion merges them into one better list.</p>
+<p>BM25 and Dense each return their own ranked list. Reciprocal rank fusion (RRF) combines the lists using the position of each chunk. The hybrid pipelines in the evaluation all used RRF.</p>
 
 <div class="file-header">src/lodestone/retrieval/fusion.py</div>
 <div class="code-block">_EPSILON = 1e-9   # prevents divide-by-zero in min-max normalisation</div>
@@ -741,7 +775,7 @@ from lodestone.schemas import Chunk, ScoredChunk</div>
 
 <div class="line-entry">
   <span class="label">Fetch k×3 then trim to k</span>
-  <span class="what">Each child retriever is asked for 30 results (if k=10). This gives the fusion algorithm more material to work with — a chunk ranked #12 by BM25 but #1 by Dense might be the true best result and would be missed if each retriever only returned top 10. After fusing, trim to k.</span>
+  <span class="what">When the hybrid retriever needs ten chunks, it asks each child for up to 30. A chunk at rank 12 in both lists can then get credit from both. When the reranker needs 30 candidates, hybrid asks each child for up to 90 and returns at most 30 after fusion.</span>
 </div>
 
 <div class="code-block">def _fuse_rrf(self, per_retriever):
@@ -827,7 +861,7 @@ from lodestone.schemas import Chunk, ScoredChunk</div>
     Step 4: <code class="code-snippet">tf.most_common()</code> — returns [(word, count)] sorted most-frequent first. Pick the top 8 words NOT already in the query.<br>
     Step 5: append them to the query string.
   </span>
-  <span class="why">Why this works: if you search "machine learning" and the top results all contain "neural", "gradient", "optimization" — those are probably relevant expansion terms. Adding them to the query improves recall on the next (real) search.</span>
+  <span class="why">A first search can suggest useful synonyms or introduce unrelated words. On this sample, expansion reduced BM25 Recall@5 from 94.8% to 89.8%.</span>
 </div>
 
 <div class="code-block">class ExpandingRetriever(Retriever):
@@ -857,12 +891,12 @@ from lodestone.schemas import Chunk, ScoredChunk</div>
 <h2 class="page-break">10. retrieval/rerank.py — Cross-Encoder Reranking</h2>
 <!-- ======================================================= -->
 
-<p>The hybrid retriever returns ~30 candidates. The reranker reads each one carefully alongside the query and re-scores them — picking the truly best 5–10.</p>
+<p>In the evaluation, ordinary retrieval returned up to ten chunks. The reranked pipeline fetched up to 30, scored each one with the question and kept five. This comparison includes the effect of the larger candidate pool.</p>
 
 <div class="concept-box">
   <strong>Bi-encoder vs Cross-encoder:</strong><br>
   Dense retrieval uses a bi-encoder: query and chunks are encoded separately into vectors, then compared. Fast (compare pre-computed vectors), but the query and chunk never "see" each other during encoding.<br><br>
-  The cross-encoder encodes the (query, chunk) PAIR together. Full attention across both texts. Much more accurate, but 100× slower — so you only run it on the top ~30 candidates, not the whole corpus.
+  A cross-encoder reads the question and each candidate together. This takes extra work for every candidate. In the six-pipeline run, fixed hybrid median latency rose from 8.94 ms to 123.05 ms with reranking. That is 13.76 times as long using unrounded timings. These figures come from one run on a busy Mac.
 </div>
 
 <div class="file-header">src/lodestone/retrieval/rerank.py</div>
@@ -974,7 +1008,7 @@ from lodestone.schemas import Chunk, ScoredChunk</div>
 
 <div class="line-entry">
   <span class="label">Two-stage retrieval in 4 lines</span>
-  <span class="what">When reranking is ON: get 3× more candidates than needed (k*3), then rerank to pick the best k. When OFF: just get k directly. The <code class="code-snippet">_ensure_loaded()</code> call triggers lazy loading if this is the first search — no manual setup required.</span>
+  <span class="what">The application asks for up to <code class="code-snippet">3 * k</code> candidates and keeps up to <code class="code-snippet">k</code>. For example, requesting five results gives the reranker up to 15 candidates. The evaluation runner sets the return limit separately and keeps five out of up to 30.</span>
 </div>
 
 <div class="code-block">def ask(self, query, k=5, score_faithfulness=False):
@@ -988,7 +1022,9 @@ from lodestone.schemas import Chunk, ScoredChunk</div>
     if score_faithfulness:
         if self._faithfulness_scorer is None:
             self._faithfulness_scorer = NliFaithfulnessScorer()
-        answer = answer.model_copy(update={"faithfulness": scorer.score(answer.text, chunks)})
+        score = self._faithfulness_scorer.score(answer.text, chunks)
+        error = "NLI scoring failed" if score is None else None
+        answer = answer.model_copy(update={"faithfulness": score, "faithfulness_error": error})
 
     latency_ms = (time.perf_counter() - t_start) * 1000.0
     answer = answer.model_copy(update={"latency_ms": latency_ms})
@@ -996,7 +1032,7 @@ from lodestone.schemas import Chunk, ScoredChunk</div>
 
 <div class="line-entry pattern">
   <span class="label">time.perf_counter() — precise timing</span>
-  <span class="what"><code class="code-snippet">time.perf_counter()</code> returns the current time in fractional seconds with nanosecond precision. Taking the difference at the end gives total elapsed time. Multiply by 1000 for milliseconds.</span>
+  <span class="what">Subtract the starting counter from the ending counter and multiply by 1,000 for milliseconds. Here the timer includes answering and any requested faithfulness check. The evaluation measures retrieval and optional reranking only.</span>
 </div>
 
 <div class="line-entry pattern">
@@ -1010,8 +1046,9 @@ from lodestone.schemas import Chunk, ScoredChunk</div>
 def get_engine() -> LodestoneEngine:
     global _engine_instance
     if _engine_instance is None:
-        _engine_instance = LodestoneEngine()
-        _engine_instance.load()
+        engine = LodestoneEngine()
+        engine.load()
+        _engine_instance = engine
     return _engine_instance</div>
 
 <div class="line-entry pattern">
@@ -1054,9 +1091,9 @@ def get_engine() -> LodestoneEngine:
   → <strong>FixedSizeChunker.chunk()</strong> → list[Chunk]<br>
   → <strong>BM25Retriever.index()</strong> + <strong>DenseRetriever.index()</strong><br>
   <br>
-  query → <strong>HybridRetriever.search()</strong> → list[ScoredChunk] (30 candidates)<br>
-  → <strong>CrossEncoderReranker.rerank()</strong> → list[ScoredChunk] (top 5)<br>
-  → <strong>ExtractiveAnswerer.answer()</strong> → Answer (text = chunks[0].text)<br>
+  query → <strong>HybridRetriever.search()</strong> → list[ScoredChunk] (up to 15 candidates for k=5)<br>
+  → <strong>CrossEncoderReranker.rerank()</strong> → list[ScoredChunk] (up to 5)<br>
+  → <strong>ExtractiveAnswerer.answer()</strong> → Answer (selected sentences)<br>
   → Dashboard / API / CLI
 </div>
 

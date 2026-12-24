@@ -114,6 +114,7 @@ class BM25Retriever(Retriever):
             raise ValueError("BM25Retriever.index() received an empty chunk list.")
 
         self._chunks = list(chunks)
+        self._doc_lengths.clear()
         n = len(chunks)
 
         # Build forward index (term frequencies per chunk)

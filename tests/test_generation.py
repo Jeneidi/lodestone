@@ -2,8 +2,7 @@
 Tests for lodestone generation modules:
 - ExtractiveAnswerer  (lodestone.generation.extractive)
 - NliFaithfulnessScorer (lodestone.generation.faithfulness)
-- ClaudeAnswerer (lodestone.generation.claude) — only the disabled-generation
-  path is tested; no network or Anthropic SDK required.
+- ClaudeAnswerer (lodestone.generation.claude) with a fake client.
 
 All tests are offline.  No sentence_transformers, anthropic, or datasets
 are imported at module level.
@@ -12,6 +11,8 @@ are imported at module level.
 from __future__ import annotations
 
 import math
+import sys
+from unittest.mock import Mock
 
 import pytest
 
@@ -263,6 +264,13 @@ class TestNliFaithfulnessScorer:
     # Edge cases
     # ------------------------------------------------------------------
 
+    @pytest.mark.parametrize(
+        "output", [[], [[1.0]], [[0.0, math.nan, 1.0]], RuntimeError("offline")]
+    )
+    def test_failed_inference_returns_none(self, output):
+        scorer = self.NliFaithfulnessScorer(scorer=Mock(side_effect=[output]))
+        assert scorer.score("Paris.", [_scored("c0", "Context.")]) is None
+
     def test_empty_answer_returns_zero(self):
         def mock_scorer(pairs):
             return [[0.0, 10.0, 0.0] for _ in pairs]
@@ -296,7 +304,7 @@ class TestNliFaithfulnessScorer:
 
 
 class TestClaudeAnswerer:
-    """Tests for ClaudeAnswerer — only the disabled-generation path."""
+    """Exercise Claude generation without a live API."""
 
     def _clear_settings_cache(self):
         """Clear the lru_cache on get_settings so monkeypatched env vars take effect."""
@@ -308,7 +316,7 @@ class TestClaudeAnswerer:
     def _ensure_generation_disabled(self, monkeypatch):
         """Ensure generation_enabled is False (the default) for every test."""
         # Remove any env vars that could enable generation
-        monkeypatch.delenv("LODESTONE_GENERATION_ENABLED", raising=False)
+        monkeypatch.setenv("LODESTONE_GENERATION_ENABLED", "false")
         monkeypatch.delenv("LODESTONE_ANTHROPIC_API_KEY", raising=False)
         monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
         self._clear_settings_cache()
@@ -335,23 +343,55 @@ class TestClaudeAnswerer:
             answerer.answer("query", [])
         assert "LODESTONE_GENERATION_ENABLED" in str(exc_info.value)
 
-    def test_instantiation_does_not_raise(self):
-        """Importing and instantiating ClaudeAnswerer must not raise or import anthropic."""
-        from lodestone.generation.claude import ClaudeAnswerer  # noqa: F401
+    def test_lazy_import(self, monkeypatch):
+        from runpy import run_path
 
-        # Just constructing should not fail or trigger a network call
-        answerer = ClaudeAnswerer()
-        assert answerer is not None
+        from lodestone.generation import claude
 
-    def test_no_anthropic_import_at_module_level(self):
-        """The anthropic package must not be imported at module import time."""
+        monkeypatch.setitem(sys.modules, "anthropic", None)
+        run_path(claude.__file__)["ClaudeAnswerer"]()
 
-        # anthropic should not be in sys.modules from simply importing claude.py
-        # (it's lazy-imported only inside _get_client)
-        import lodestone.generation.claude  # noqa: F401
+    @pytest.fixture
+    def client(self, monkeypatch):
+        monkeypatch.setenv("LODESTONE_GENERATION_ENABLED", "true")
+        monkeypatch.setenv("LODESTONE_ANTHROPIC_API_KEY", "test-key")
+        sdk = Mock()
+        monkeypatch.setitem(sys.modules, "anthropic", sdk)
+        return sdk.Anthropic.return_value
 
-        # anthropic may or may not be installed; if it's not in sys.modules,
-        # that confirms lazy import. If it IS there, it might have been
-        # imported elsewhere — we can't assert it's absent, but we verify
-        # the module itself doesn't error on import.
-        assert lodestone.generation.claude is not None
+    def test_claude_request_and_answer(self, client):
+        from lodestone.generation.claude import ClaudeAnswerer
+
+        chunks = [_scored("a", "Paris is in France."), _scored("b", "Rome is in Italy.")]
+        client.messages.create.return_value.content = [Mock(text="  France. ")]
+        answer = ClaudeAnswerer(model="test-model").answer("Where is Paris?", chunks)
+        client.messages.create.assert_called_once()
+        request = client.messages.create.call_args.kwargs
+        assert request["model"] == "test-model"
+        assert request["max_tokens"] == 300
+        assert "ONLY information present in the provided context" in request["system"]
+        assert "I don't know" in request["system"]
+        assert request["messages"] == [
+            {
+                "role": "user",
+                "content": "[1] Paris is in France.\n[2] Rome is in Italy.\n\nQuestion: Where is Paris?\n\nAnswer:",
+            }
+        ]
+        assert answer.text == "France."
+        assert answer.generator == "claude"
+        assert answer.supporting_chunks == chunks
+
+    def test_claude_empty_response(self, client):
+        from lodestone.generation.claude import ClaudeAnswerer
+
+        client.messages.create.return_value.content = []
+        assert ClaudeAnswerer().answer("Question?", []).text == ""
+
+    def test_claude_propagates_api_error(self, client):
+        from lodestone.generation.claude import ClaudeAnswerer
+
+        error = RuntimeError("API unavailable")
+        client.messages.create.side_effect = error
+        with pytest.raises(RuntimeError) as exc:
+            ClaudeAnswerer().answer("Question?", [])
+        assert exc.value is error

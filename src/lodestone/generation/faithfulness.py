@@ -147,7 +147,7 @@ class NliFaithfulnessScorer:
         from lodestone.generation.faithfulness import NliFaithfulnessScorer
         scorer = NliFaithfulnessScorer()
         faith = scorer.score("Paris is in France.", chunks)
-        print(f"Faithfulness: {faith:.2f}")
+        print("Faithfulness:", faith)
 
     Testing with a mock scorer::
 
@@ -156,7 +156,7 @@ class NliFaithfulnessScorer:
             return [[-10.0, 10.0, 0.0] for _ in pairs]
 
         scorer = NliFaithfulnessScorer(scorer=mock_scorer)
-        assert scorer.score("Any text.", chunks) == 1.0
+        assert scorer.score("Any text.", chunks) > 0.99
 
     """
 
@@ -218,7 +218,7 @@ class NliFaithfulnessScorer:
     # Public API
     # ------------------------------------------------------------------
 
-    def score(self, answer_text: str, chunks: list[ScoredChunk]) -> float:
+    def score(self, answer_text: str, chunks: list[ScoredChunk]) -> float | None:
         """Compute a faithfulness score for *answer_text* given *chunks*.
 
         For each sentence in *answer_text*, the NLI model is queried with
@@ -233,6 +233,7 @@ class NliFaithfulnessScorer:
         Returns:
             Faithfulness score in ``[0.0, 1.0]``.  Returns ``0.0`` if
             *answer_text* has no parseable sentences or *chunks* is empty.
+            Returns ``None`` if the model fails to load or score every sentence.
 
         Notes:
             - An empty *answer_text* or empty *chunks* list returns ``0.0``.
@@ -257,26 +258,16 @@ class NliFaithfulnessScorer:
 
         pairs: list[tuple[str, str]] = [(premise, sent) for sent in sentences]
 
-        scorer_fn = self._get_scorer()
-
         try:
-            raw_logits: list[list[float]] = scorer_fn(pairs)
+            raw_logits = self._get_scorer()(pairs)
+            if len(raw_logits) != len(pairs) or any(len(row) != 3 for row in raw_logits):
+                raise ValueError("Expected three NLI logits per sentence.")
+            entailment_probs = [_softmax(row)[self._ENTAILMENT_IDX] for row in raw_logits]
+            if not all(math.isfinite(p) for p in entailment_probs):
+                raise ValueError("Non-finite NLI probability.")
         except Exception as exc:
-            logger.warning(
-                "NliFaithfulnessScorer: inference failed (%s: %s). Returning 0.0.",
-                type(exc).__name__,
-                exc,
-            )
-            return 0.0
-
-        entailment_probs: list[float] = []
-        for logits in raw_logits:
-            probs = _softmax(logits)
-            p_entail = probs[self._ENTAILMENT_IDX] if len(probs) > self._ENTAILMENT_IDX else 0.0
-            entailment_probs.append(p_entail)
-
-        if not entailment_probs:
-            return 0.0
+            logger.warning("NLI scoring failed: %s", exc)
+            return None
 
         faithfulness = sum(entailment_probs) / len(entailment_probs)
 

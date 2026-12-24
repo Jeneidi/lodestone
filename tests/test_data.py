@@ -266,3 +266,32 @@ class TestCombinedRoundTrip:
         assert len(qas) == len(sample_qa_examples)
         assert {d.doc_id for d in docs} == {d.doc_id for d in sample_documents}
         assert {q.qid for q in qas} == {q.qid for q in sample_qa_examples}
+
+
+def test_squad_samples_across_articles_before_capping(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    from scripts.build_dataset import _build_from_squad
+
+    rows = [
+        {
+            "title": title,
+            "context": f"{title} {i}",
+            "question": f"Question {j}?",
+            "id": f"{title}-{i}-{j}",
+            "answers": {"text": ["yes"]},
+        }
+        for title in ("A", "B", "C")
+        for i in range(6)
+        for j in range(5)
+    ]
+    monkeypatch.setitem(
+        sys.modules, "datasets", SimpleNamespace(load_dataset=lambda *a, **kw: rows)
+    )
+    docs, qa = _build_from_squad(6, 8)
+    assert {d.title for d in docs} == {"A", "B", "C"}
+    assert {q.relevant_doc_ids[0] for q in qa[:6]} == {d.doc_id for d in docs}
+    assert len({q.qid for q in qa}) == 8
+    assert (docs, qa) == _build_from_squad(6, 8)
+    assert any(q.qid.endswith(("-2", "-3", "-4")) for q in qa)

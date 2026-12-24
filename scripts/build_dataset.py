@@ -35,6 +35,9 @@ if _SRC_DIR not in sys.path:
 import argparse
 import hashlib
 import logging
+import random
+from collections import defaultdict
+from itertools import zip_longest
 from pathlib import Path
 
 # ---------------------------------------------------------------------------
@@ -344,44 +347,56 @@ def _build_from_squad(n_docs: int, n_questions: int) -> tuple[list[Document], li
     except Exception:
         dataset = load_dataset("squad", split="validation")
 
-    # Group by unique context text to form documents
-    seen_contexts: dict[str, Document] = {}
-    qa_examples: list[QAExample] = []
-
+    # Round-robin across articles, then paragraphs. Smaller evaluation caps
+    # can take a prefix without exhausting one paragraph's questions first.
+    by_article: dict[str, list[str]] = defaultdict(list)
+    by_doc: dict[str, list[dict]] = defaultdict(list)
     for row in dataset:
-        context: str = row["context"]
-        title: str = row["title"]
-        doc_id = _doc_id_from_context(context)
+        doc_id = _doc_id_from_context(row["context"])
+        if doc_id not in by_doc:
+            by_article[row["title"]].append(doc_id)
+        by_doc[doc_id].append(row)
 
-        if doc_id not in seen_contexts:
-            if len(seen_contexts) >= n_docs:
-                continue  # already have enough docs; still collect QA below
-            seen_contexts[doc_id] = Document(
+    rng = random.Random(42)
+    articles = list(by_article.values())
+    rng.shuffle(articles)
+    for ids in articles:
+        rng.shuffle(ids)
+    doc_ids = [doc for batch in zip_longest(*articles) for doc in batch if doc][:n_docs]
+
+    documents = []
+    questions = []
+    for doc_id in doc_ids:
+        rows = by_doc[doc_id]
+        first = rows[0]
+        documents.append(
+            Document(
                 doc_id=doc_id,
-                title=title,
-                text=context,
+                title=first["title"],
+                text=first["context"],
                 source="squad-validation",
-                metadata={"squad_title": title},
+                metadata={"squad_title": first["title"]},
             )
+        )
+        rng.shuffle(rows)
+        questions.append(rows)
 
-        # Only collect QA for doc_ids we kept
-        if doc_id in seen_contexts and len(qa_examples) < n_questions:
-            answer_text: str = row["answers"]["text"][0] if row["answers"]["text"] else ""
+    qa_examples = []
+    for batch in zip_longest(*questions):
+        for doc_id, row in zip(doc_ids, batch, strict=True):
+            if row is None:
+                continue
+            if len(qa_examples) >= n_questions:
+                return documents, qa_examples
+            answers = row["answers"]["text"]
             qa_examples.append(
                 QAExample(
                     qid=row["id"],
                     question=row["question"],
-                    answer=answer_text,
+                    answer=answers[0] if answers else "",
                     relevant_doc_ids=[doc_id],
                 )
             )
-
-    documents = list(seen_contexts.values())
-    logger.info(
-        "SQuAD build complete: %d documents, %d QA pairs.",
-        len(documents),
-        len(qa_examples),
-    )
     return documents, qa_examples
 
 

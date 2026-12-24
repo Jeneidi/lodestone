@@ -203,16 +203,10 @@ class PipelineSpec:
 
         retriever = self.retriever_factory()
 
+        retriever.index(chunks)
         if self.use_rm3:
-            # Index the inner retriever first so the expander can search it
-            retriever.index(chunks)
             expander = Rm3QueryExpander(retriever, fb_docs=5, fb_terms=8)
             retriever = ExpandingRetriever(inner=retriever, expander=expander)
-            # ExpandingRetriever.index delegates back to the inner retriever,
-            # which is already indexed — calling index again is harmless because
-            # it just re-builds, but we skip it to avoid re-indexing overhead.
-        else:
-            retriever.index(chunks)
 
         reranker: CrossEncoderReranker | None = None
         if self.use_rerank:

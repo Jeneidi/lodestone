@@ -103,7 +103,8 @@ class Answer(BaseModel):
                             ``"extractive"`` (no model call) or ``"claude"``
                             (Anthropic API, requires LODESTONE_GENERATION_ENABLED).
         faithfulness:       NLI-based faithfulness score in [0, 1] — ``None``
-                            if not yet computed.
+                            if disabled or unavailable.
+        faithfulness_error: Error message if requested scoring failed.
         latency_ms:         End-to-end answer generation latency in
                             milliseconds (retrieval + generation).
 
@@ -113,6 +114,7 @@ class Answer(BaseModel):
     supporting_chunks: list[ScoredChunk] = Field(default_factory=list)
     generator: str = ""  # "extractive" or "claude"
     faithfulness: float | None = None
+    faithfulness_error: str | None = None
     latency_ms: float = 0.0
 
 

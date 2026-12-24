@@ -129,17 +129,11 @@ tab_ask, tab_search, tab_eval = st.tabs(["Ask", "Search", "Eval results"])
 with tab_ask:
     st.header("Ask a question")
 
-    st.info(
-        "**Lodestone is specialized in the following topics:** "
-        "Super Bowl 50 · Nikola Tesla · The Normans · Warsaw · "
-        "Computational Complexity Theory · The Teaching Profession  \n"
-        "These topics were intentionally chosen from unrelated domains to stress-test "
-        "the retrieval engine's ability to distinguish and retrieve across diverse subject areas."
-    )
+    st.info("Available topics depend on the paragraphs in your local corpus.")
 
     ask_query = st.text_input(
         "Question",
-        placeholder="e.g. Ask something related to any of the above topics...",
+        placeholder="Ask a question about the corpus...",
         key="ask_query",
     )
     ask_btn = st.button("Ask", key="ask_btn", type="primary", disabled=_engine is None)
@@ -165,7 +159,9 @@ with tab_ask:
         col1, col2, col3 = st.columns(3)
         col1.metric("Generator", answer.generator or "—")
         col2.metric("Latency (ms)", f"{answer.latency_ms:.1f}")
-        if faith_on and answer.faithfulness is not None:
+        if answer.faithfulness_error:
+            col3.metric("Faithfulness", "Unavailable")
+        elif faith_on and answer.faithfulness is not None:
             col3.metric("Faithfulness", f"{answer.faithfulness:.3f}")
         else:
             col3.metric("Faithfulness", "—")
@@ -187,17 +183,11 @@ with tab_ask:
 with tab_search:
     st.header("Search")
 
-    st.info(
-        "**Lodestone is specialized in the following topics:** "
-        "Super Bowl 50 · Nikola Tesla · The Normans · Warsaw · "
-        "Computational Complexity Theory · The Teaching Profession  \n"
-        "These topics were intentionally chosen from unrelated domains to stress-test "
-        "the retrieval engine's ability to distinguish and retrieve across diverse subject areas."
-    )
+    st.info("Available topics depend on the paragraphs in your local corpus.")
 
     search_query = st.text_input(
         "Query",
-        placeholder="e.g. Ask something related to any of the above topics...",
+        placeholder="Ask a question about the corpus...",
         key="search_query",
     )
     search_btn = st.button(
@@ -242,7 +232,7 @@ with tab_eval:
     if not results_json.exists():
         st.info(
             "No evaluation report found.  "
-            "Run `make eval` to generate retrieval + generation metrics,  \n"
+            "Run `make eval` to generate retrieval metrics,  \n"
             "then `make ablate` for the ablation study.  \n\n"
             f"Expected path: `{results_json}`"
         )
@@ -264,6 +254,11 @@ with tab_eval:
             metadata: dict = report.get("metadata", {})
             if metadata:
                 st.subheader("Run metadata")
+                if "resampling_unit" not in metadata:
+                    st.caption(
+                        "This run resampled individual questions. Questions from the same "
+                        "paragraph may be related, so intervals may be too narrow."
+                    )
                 meta_rows = [{"key": k, "value": str(v)} for k, v in metadata.items()]
                 st.dataframe(
                     pd.DataFrame(meta_rows), use_container_width=True, hide_index=True

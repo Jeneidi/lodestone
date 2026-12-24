@@ -288,6 +288,10 @@ def _write_ablation_markdown(df: Any, out_path: Path) -> None:
     lines: list[str] = []
     lines.append("# Lodestone Ablation Study\n")
     lines.append(f"_Generated: {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}_\n")
+    lines.append(
+        f"{df.iloc[0]['n_queries']} questions cover {df.iloc[0]['n_source_docs']} source documents. "
+        "Bootstrap intervals group questions by source paragraph.\n"
+    )
     lines.append("\n## Results Grid (sorted by nDCG@5 desc)\n")
 
     header = (
@@ -432,6 +436,8 @@ def main() -> int:
         rows.append(
             {
                 "label": cfg.label,
+                "n_queries": ev["n_queries"],
+                "n_source_docs": ev["n_source_docs"],
                 "chunker": cfg.chunker_name,
                 "retriever": cfg.retriever_name,
                 "rerank": cfg.use_rerank,

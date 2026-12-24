@@ -1,13 +1,11 @@
 """
 Unit tests for evals.metrics, evals.stats, and evals.aggregate.
 
-All tests are pure (offline, no I/O, no model calls) and designed to run
-in well under 5 seconds total.
+All tests run offline. Published figures are checked against saved ranks.
 
 Design notes
 ------------
 * Fixtures use tiny, hand-crafted Chunk/ScoredChunk objects.
-* Every golden value is hand-computed below the test with a short comment.
 * Doc-dedupe behaviour is explicitly tested: two chunks from the same
   relevant document must not be double-counted.
 * Edge cases (empty retrieved, empty relevant, no match) are covered for
@@ -16,7 +14,9 @@ Design notes
 
 from __future__ import annotations
 
+import json
 import math
+from pathlib import Path
 
 import pytest
 from evals.aggregate import compare_runs, evaluate_run
@@ -692,3 +692,69 @@ class TestCompareRuns:
         run_a, run_b = self._make_two_runs()
         result = compare_runs(run_a, run_b, metric="nonexistent_metric")
         assert result["delta"] == pytest.approx(0.0)
+
+
+def test_resample_whole_paragraphs():
+    # Ten wins on one paragraph and one loss on another are two independent units.
+    qa = [_make_qa(str(i), ["A" if i < 10 else "B"]) for i in range(11)]
+    a = evaluate_run([_make_run_result(q.qid, [("A", 1.0)]) for q in qa], qa, ks=(5,))
+    b = evaluate_run([_make_run_result(q.qid, [("B", 1.0)]) for q in qa], qa, ks=(5,))
+    assert a["summary"]["ndcg@5"] == {"mean": 10 / 11, "ci_lo": 0, "ci_hi": 1}
+    assert a["n_source_docs"] == 2
+    comparison = compare_runs(a, b, "ndcg@5")
+    assert comparison["delta"] == pytest.approx(9 / 11)
+    assert comparison["p_value"] == 1.0
+
+
+ROOT = Path(__file__).resolve().parents[1]
+REPORTS = ROOT / "evals" / "reports"
+
+
+@pytest.fixture
+def saved_scores():
+    report = json.loads((REPORTS / "results.json").read_text())
+    columns = dict(zip(report["rank_columns"], zip(*report["ranks"], strict=True), strict=True))
+    scores = {}
+    for name in report["pipelines"]:
+        ranks = columns[name]
+        scores[name] = {
+            "recall@5": [int(0 < r <= 5) for r in ranks],
+            "ndcg@5": [1 / math.log2(r + 1) if 0 < r <= 5 else 0 for r in ranks],
+        }
+    return report["pipelines"], columns["article"], scores
+
+
+def test_readme_table_matches_results(saved_scores):
+    pipelines, articles, scores = saved_scores
+    readme = (ROOT / "README.md").read_text()
+    header = "| Pipeline | Recall@5 | nDCG@5 | Median latency |"
+    assert readme.count(header) == 1
+    table = readme.split(header)[1].strip().split("\n\n", 1)[0].splitlines()
+    assert table[0].replace(" ", "") == "|---|---|---|---|"
+    actual = [[cell.strip() for cell in row.strip("|").split("|")] for row in table[1:]]
+
+    expected = []
+    for name, pipeline in pipelines.items():
+        row = [f"`{name}`"]
+        for metric, spec in (("recall@5", ".1%"), ("ndcg@5", ".3f")):
+            # Raw summary bounds group by paragraph. The README groups by article.
+            mean, lo, hi = bootstrap_ci(scores[name][metric], groups=articles)
+            assert mean == pytest.approx(pipeline["summary"][metric]["mean"])
+            row.append(f"{mean:{spec}} [{lo:{spec}}, {hi:{spec}}]")
+        row.append(f"{pipeline['latency']['p50_ms']:.2f} ms")
+        expected.append(row)
+    assert sorted(actual) == sorted(expected)
+
+    median = pipelines["hybrid_rrf_fixed"]["latency"]["p50_ms"]
+    reranked = pipelines["hybrid_rrf_fixed_rerank"]["latency"]["p50_ms"]
+    assert f"{reranked / median:.2f} times as long" in readme
+
+
+def test_saved_bm25_vs_dense_comparison(saved_scores):
+    _, articles, scores = saved_scores
+    results = (REPORTS / "RESULTS.md").read_text()
+    for metric, scale, spec in (("recall@5", 100, "+.2f"), ("ndcg@5", 1, "+.4f")):
+        pairs = zip(scores["bm25_fixed"][metric], scores["dense_fixed"][metric], strict=True)
+        differences = [bm25 - dense for bm25, dense in pairs]
+        mean, lo, hi = bootstrap_ci(differences, groups=articles)
+        assert f"{mean * scale:{spec}} [{lo * scale:{spec}}, {hi * scale:{spec}}]" in results

@@ -1,32 +1,8 @@
 """Statistical utilities for comparing retrieval system configurations.
 
-Design rationale
-----------------
-**Unit of resampling for bootstrap CI**
-    In IR evaluation, each query is an independent observation.  A system's
-    overall metric score (e.g. MAP, MRR) is the mean of per-query values.
-    Bootstrap resampling must therefore operate at the **query level**: we
-    draw *n* queries with replacement (not individual rank positions).  This
-    preserves the correlation structure within each query's ranked list and
-    gives a CI on the *mean across queries*, which is the quantity of
-    interest for comparing systems.  Resampling at the position or document
-    level would violate independence assumptions and produce overconfident
-    intervals.
-
-**Paired permutation test**
-    When two systems are evaluated on the **same** set of queries, their
-    per-query scores are positively correlated (hard queries tend to be hard
-    for both systems; easy queries easy for both).  An unpaired test ignores
-    this structure and has lower statistical power.  The paired permutation
-    test computes per-query *differences* d_i = a_i - b_i and tests whether
-    the mean of d_i differs from 0.  Under H₀ (the two systems are equally
-    good), the sign of each d_i is exchangeable, so we randomly flip signs
-    and measure how often the permuted mean is at least as extreme as the
-    observed mean.  This is exact (non-parametric), makes no distributional
-    assumptions, and fully exploits the pairing.
-
-All functions are **pure** (no I/O, no side-effects) and require only
-numpy (scipy is not needed but allowed).
+Queries from the same source paragraph can be correlated. Resample whole
+paragraphs for confidence intervals and flip one sign per paragraph for
+paired comparisons. Without group labels each query is its own unit.
 """
 
 from __future__ import annotations
@@ -45,56 +21,26 @@ def bootstrap_ci(
     n_resamples: int = 2000,
     confidence: float = 0.95,
     seed: int = 42,
+    groups: Sequence[str] | None = None,
 ) -> tuple[float, float, float]:
     """Compute a percentile bootstrap confidence interval over per-query values.
 
-    Algorithm
-    ---------
-    1. Treat ``values`` as i.i.d. per-query metric scores.
-    2. Draw ``n_resamples`` bootstrap samples of size ``n`` with replacement.
-    3. Compute the mean of each bootstrap sample.
-    4. Return the ``(1-confidence)/2`` and ``(1+confidence)/2`` percentiles
-       of the bootstrap mean distribution as the CI bounds.
-
-    Formula
-    -------
-    Let :math:`\\hat{\\mu}` be the sample mean and
-    :math:`\\hat{\\mu}^*_b` the mean of bootstrap sample *b*.
-
-    .. math::
-
-        \\text{lo} = \\text{percentile}\\left(
-            \\{\\hat{\\mu}^*_b\\}_{b=1}^{B},\\;
-            \\frac{1 - c}{2} \\cdot 100
-        \\right)
-
-    .. math::
-
-        \\text{hi} = \\text{percentile}\\left(
-            \\{\\hat{\\mu}^*_b\\}_{b=1}^{B},\\;
-            \\frac{1 + c}{2} \\cdot 100
-        \\right)
-
-    This is the **percentile bootstrap** (not BCa), which is unbiased for
-    symmetric distributions and adequate for IR metrics in practice.
-
-    Why per-query bootstrap?
-    ------------------------
-    See module docstring.  The query is the natural independent unit in IR
-    evaluation; resampling queries preserves within-query correlation while
-    correctly estimating uncertainty in the cross-query mean.
+    Draw groups with replacement. Divide each draw's total score by its
+    question count so larger groups retain their weight in the query mean.
+    Return the observed mean and the two percentile bounds.
 
     Parameters
     ----------
     values:
         Per-query metric scores (e.g. one AP value per query).
     n_resamples:
-        Number of bootstrap samples to draw.  2000 is sufficient for 95 %
-        CIs; increase to 10 000 for publication-grade results.
+        Number of bootstrap samples to draw.
     confidence:
         Desired confidence level, e.g. 0.95 for a 95 % CI.
     seed:
         NumPy random seed for reproducibility.
+    groups:
+        Optional source label for each question, in score order.
 
     Returns
     -------
@@ -116,11 +62,14 @@ def bootstrap_ci(
     mean_val = float(np.mean(arr))
 
     rng = np.random.default_rng(seed)
-    n = arr.size
-    # Draw all bootstrap indices at once: shape (n_resamples, n)
+    if groups is None:
+        totals, counts = arr, np.ones(arr.size, dtype=int)
+    else:
+        _, labels, counts = np.unique(groups, return_inverse=True, return_counts=True)
+        totals = np.bincount(labels, weights=arr)
+    n = len(counts)
     indices = rng.integers(0, n, size=(n_resamples, n))
-    # Bootstrap sample means: shape (n_resamples,)
-    boot_means = arr[indices].mean(axis=1)
+    boot_means = totals[indices].sum(axis=1) / counts[indices].sum(axis=1)
 
     alpha = (1.0 - confidence) / 2.0
     lo = float(np.percentile(boot_means, alpha * 100.0))
@@ -138,41 +87,13 @@ def paired_permutation_test(
     b: Sequence[float],
     n_permutations: int = 10_000,
     seed: int = 42,
+    groups: Sequence[str] | None = None,
 ) -> float:
     """Two-sided paired permutation test for mean(a) == mean(b).
 
-    Null hypothesis
-    ---------------
-    H₀: The two systems have equal expected per-query performance, i.e.
-    E[a_i - b_i] = 0 for all queries i.
-
-    Why paired?
-    -----------
-    See module docstring.  When both systems are evaluated on the same query
-    set, the per-query differences d_i = a_i - b_i are the correct unit of
-    comparison.  Under H₀, the sign of each d_i is exchangeable (either
-    system could have been better), so we randomly flip signs.
-
-    Algorithm
-    ---------
-    1. Compute differences ``d = a - b`` (length ``n``).
-    2. Compute the observed test statistic ``T_obs = |mean(d)|``.
-    3. Generate a matrix of random sign-flips of shape ``(n_permutations, n)``
-       with entries ±1 (vectorised, no Python loop over permutations).
-    4. Compute permuted means and count how many satisfy
-       ``|mean(d_perm)| >= T_obs``.
-    5. p-value = count / n_permutations (two-sided).
-
-    Formula
-    -------
-    .. math::
-
-        p = \\frac{
-            \\#\\{b : |\\bar{d}^{(b)}| \\ge |\\bar{d}|\\}
-        }{B}
-
-    where :math:`\\bar{d}^{(b)}` is the mean of the sign-flipped differences
-    in permutation *b*.
+    Swap the two systems within each group under the null of exchangeability.
+    Summing differences per group preserves the query weights. The denominator
+    is constant across permutations so it cancels in the two-sided comparison.
 
     Parameters
     ----------
@@ -181,10 +102,11 @@ def paired_permutation_test(
     b:
         Per-query scores for system B.
     n_permutations:
-        Number of random sign-flip permutations.  10 000 gives stable
-        p-values to roughly ±0.005.
+        Number of random sign-flip permutations.
     seed:
         NumPy random seed for reproducibility.
+    groups:
+        Optional source label for each question, in score order.
 
     Returns
     -------
@@ -199,7 +121,6 @@ def paired_permutation_test(
     Edge cases
     ----------
     * Identical sequences (a == b) → d is all zeros → p ≈ 1.0.
-    * Clearly separated differences → small p (< 0.01 for large effects).
 
     """
     a_arr = np.asarray(a, dtype=float)
@@ -210,6 +131,9 @@ def paired_permutation_test(
         raise ValueError(f"a and b must have the same length; got {a_arr.size} vs {b_arr.size}.")
 
     d = a_arr - b_arr
+    if groups is not None:
+        _, labels = np.unique(groups, return_inverse=True)
+        d = np.bincount(labels, weights=d)
     n = d.size
     t_obs = abs(d.mean())
 

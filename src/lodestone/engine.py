@@ -238,7 +238,9 @@ class LodestoneEngine:
                 logger.info("LodestoneEngine: initialising NLI faithfulness scorer.")
                 self._faithfulness_scorer = NliFaithfulnessScorer()
             scorer: NliFaithfulnessScorer = self._faithfulness_scorer  # type: ignore[assignment]
-            answer = answer.model_copy(update={"faithfulness": scorer.score(answer.text, chunks)})
+            score = scorer.score(answer.text, chunks)
+            error = "NLI scoring failed" if score is None else None
+            answer = answer.model_copy(update={"faithfulness": score, "faithfulness_error": error})
 
         latency_ms = (time.perf_counter() - t_start) * 1000.0
         answer = answer.model_copy(update={"latency_ms": latency_ms})
@@ -277,8 +279,9 @@ def get_engine() -> LodestoneEngine:
     """
     global _engine_instance  # noqa: PLW0603
     if _engine_instance is None:
-        _engine_instance = LodestoneEngine()
-        _engine_instance.load()
+        engine = LodestoneEngine()
+        engine.load()
+        _engine_instance = engine
     return _engine_instance
 
 

@@ -75,6 +75,8 @@ def evaluate_run(
     -------
     dict with keys:
 
+    * ``"groups"`` maps query IDs to resampling units.
+    * ``"n_source_docs"`` counts distinct relevant documents in the run.
     * ``"per_query"``  — ``{qid: {metric_name: float}}``
     * ``"summary"``    — ``{metric_name: {"mean": float, "ci_lo": float, "ci_hi": float}}``
     * ``"latency"``    — ``{"p50_ms": float, "p95_ms": float, "mean_ms": float}``
@@ -114,13 +116,18 @@ def evaluate_run(
 
         per_query[qid] = row
 
+    # SQuAD labels identify one source paragraph. Keep other queries separate.
+    sources = {qid: qa_map[qid].relevant_doc_ids for qid in per_query}
+    groups = {
+        qid: f"doc:{ids[0]}" if len(ids) == 1 else f"query:{qid}" for qid, ids in sources.items()
+    }
     # Build summary with bootstrap CIs for every metric
     summary: dict[str, dict[str, float]] = {}
     if per_query:
         all_metric_names = list(next(iter(per_query.values())).keys())
         for metric_name in all_metric_names:
             vals = [per_query[qid][metric_name] for qid in per_query]
-            mean_val, ci_lo, ci_hi = bootstrap_ci(vals)
+            mean_val, ci_lo, ci_hi = bootstrap_ci(vals, groups=list(groups.values()))
             summary[metric_name] = {
                 "mean": mean_val,
                 "ci_lo": ci_lo,
@@ -137,6 +144,8 @@ def evaluate_run(
 
     return {
         "per_query": per_query,
+        "groups": groups,
+        "n_source_docs": len({doc for ids in sources.values() for doc in ids}),
         "summary": summary,
         "latency": latency_summary,
         "n_queries": len(per_query),
@@ -205,7 +214,10 @@ def compare_runs(
     scores_b = [per_q_b[qid].get(metric, 0.0) for qid in shared_qids]
 
     delta = float(sum(a - b for a, b in zip(scores_a, scores_b)) / n)
-    p_value = paired_permutation_test(scores_a, scores_b)
+    groups = run_a.get("groups", {})
+    p_value = paired_permutation_test(
+        scores_a, scores_b, groups=[groups.get(qid, qid) for qid in shared_qids]
+    )
 
     return {
         "delta": delta,

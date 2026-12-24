@@ -202,3 +202,18 @@ class TestBM25IDF:
         assert len(rare_results) == 1
         # For 'common' query, all 3 docs match but with lower IDF
         assert len(common_results) == 3
+
+
+def test_reindex_matches_fresh_retriever(indexed_bm25):
+    chunks = [_chunk("a", "running"), _chunk("b", "running shoes for long distances")]
+    indexed_bm25.index(chunks)
+    fresh = BM25Retriever()
+    fresh.index(chunks)
+    assert indexed_bm25.search("running") == fresh.search("running")
+
+
+def test_bm25_does_not_stem():
+    retriever = BM25Retriever()
+    retriever.index([_chunk("a", "running")])
+    assert retriever.search("running")
+    assert retriever.search("run") == []
