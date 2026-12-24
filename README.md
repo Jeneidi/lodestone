@@ -5,6 +5,8 @@
 [![CI](https://github.com/Jeneidi/lodestone/actions/workflows/ci.yml/badge.svg)](https://github.com/Jeneidi/lodestone/actions/workflows/ci.yml)
 [![Code style: ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 
+The search step behind AI agents and assistants that answer from documents (RAG). It finds the right passage before a model writes anything.
+
 Lodestone searches text by keyword (BM25) and by meaning (dense retrieval). Hybrid search combines both rankings. An optional reranker reads each candidate alongside the question.
 
 ## How often did it find the source paragraph?
