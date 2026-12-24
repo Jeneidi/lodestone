@@ -40,7 +40,9 @@ def test_saved_retrieval_results():
                 assert bootstrap_ci(diff, groups=groups) == pytest.approx(
                     (paired["delta"], paired["ci_lo"], paired["ci_hi"])
                 )
-                assert bootstrap_ci(diff, groups=articles)[1:] == pytest.approx(paired["article_ci"])
+                assert bootstrap_ci(diff, groups=articles)[1:] == pytest.approx(
+                    paired["article_ci"]
+                )
 
     with (REPORTS / "ablation.csv").open() as f:
         rows = list(csv.DictReader(f))
